@@ -24,7 +24,7 @@ export const config = {
   adminPassword: required('ADMIN_PASSWORD'),
   aiProvider: resolveAiProvider(),
   groqApiKey: process.env.GROQ_API_KEY ?? '',
-  groqModel: process.env.GROQ_MODEL ?? 'llama-3.1-8b-instant',
+  groqModel: process.env.GROQ_MODEL ?? 'qwen/qwen3.8-27b',
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
   geminiModel: process.env.GEMINI_MODEL ?? 'gemini-2.0-flash',
   simIntervalMs: Number(process.env.SIM_INTERVAL_MS ?? 2500),

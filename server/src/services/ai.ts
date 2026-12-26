@@ -4,8 +4,98 @@ import { config } from '../config.ts';
 type LlmOverride = ((system: string, user: string) => Promise<string | null>) | null;
 let llmOverride: LlmOverride = null;
 
+let rateLimitedUntilMs = 0;
+let lastCommentaryLlmAtMs = 0;
+let activeCommentaryCalls = 0;
+const MAX_CONCURRENT_COMMENTARY = 1;
+const COMMENTARY_PACING_MS = 7_500;
+const MIN_REMAINING_FOR_BACKGROUND = 10;
+let remainingDailyRequests: number | null = null;
+
+const metrics = {
+  llmCalls: 0,
+  llmSuccesses: 0,
+  llmRateLimits: 0,
+  llmErrors: 0,
+  commentaryCacheHits: 0,
+  commentaryPacedSkips: 0,
+};
+
 export function setLlmOverrideForTest(fn: LlmOverride): void {
   llmOverride = fn;
+}
+
+export function resetAiStateForTest(): void {
+  rateLimitedUntilMs = 0;
+  lastCommentaryLlmAtMs = 0;
+  activeCommentaryCalls = 0;
+  remainingDailyRequests = null;
+  commentaryCache.clear();
+  metrics.llmCalls = 0;
+  metrics.llmSuccesses = 0;
+  metrics.llmRateLimits = 0;
+  metrics.llmErrors = 0;
+  metrics.commentaryCacheHits = 0;
+  metrics.commentaryPacedSkips = 0;
+}
+
+export function getAiMetrics() {
+  return {
+    provider: config.aiProvider,
+    rateLimitedUntilMs,
+    ...metrics,
+  };
+}
+
+export function parseRetryAfterMs(headers: Headers): number {
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(60_000, Math.max(5_000, Math.ceil(secs * 1000)));
+    }
+  }
+  const resetReq = headers.get('x-ratelimit-reset-requests');
+  if (resetReq) {
+    const msMatch = resetReq.match(/^(\d+(?:\.\d+)?)ms$/i);
+    if (msMatch) {
+      return Math.min(60_000, Math.max(5_000, Math.ceil(Number(msMatch[1]))));
+    }
+    const secMatch = resetReq.match(/^(?:(\d+)m)?(\d+(?:\.\d+)?)s$/i);
+    if (secMatch) {
+      const mins = Number(secMatch[1] ?? 0);
+      const secs = Number(secMatch[2] ?? 0);
+      const totalMs = (mins * 60 + secs) * 1000;
+      if (Number.isFinite(totalMs) && totalMs > 0) {
+        return Math.min(60_000, Math.max(5_000, Math.ceil(totalMs)));
+      }
+    }
+  }
+  return 15_000;
+}
+
+function checkHttpResponseOk(res: Response, label: string): boolean {
+  const remHeader = res.headers.get('x-ratelimit-remaining-requests');
+  if (remHeader !== null && Number.isFinite(Number(remHeader))) {
+    remainingDailyRequests = Number(remHeader);
+  }
+  if (res.status === 429) {
+    metrics.llmRateLimits += 1;
+    rateLimitedUntilMs = Date.now() + parseRetryAfterMs(res.headers);
+    return false;
+  }
+  if (!res.ok) {
+    metrics.llmErrors += 1;
+    console.warn(`${label} API returned HTTP ${res.status}`);
+    return false;
+  }
+  return true;
+}
+
+function cleanLlmText(raw: string | undefined): string | null {
+  const text = (raw ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (text) metrics.llmSuccesses += 1;
+  return text || null;
 }
 
 export async function callLlm(
@@ -14,10 +104,17 @@ export async function callLlm(
   timeoutMs = 4500,
 ): Promise<string | null> {
   if (llmOverride) {
-    return llmOverride(systemPrompt, userPrompt);
+    metrics.llmCalls += 1;
+    const out = await llmOverride(systemPrompt, userPrompt);
+    if (out) metrics.llmSuccesses += 1;
+    return out;
   }
   if (config.aiProvider === 'none') return null;
+  if (Date.now() < rateLimitedUntilMs) {
+    return null;
+  }
 
+  metrics.llmCalls += 1;
   try {
     if (config.aiProvider === 'groq') {
       if (!config.groqApiKey) return null;
@@ -38,11 +135,11 @@ export async function callLlm(
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!res.ok) return null;
+      if (!checkHttpResponseOk(res, `Groq (${config.groqModel})`)) return null;
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      return data.choices?.[0]?.message?.content?.trim() || null;
+      return cleanLlmText(data.choices?.[0]?.message?.content);
     }
 
     if (config.aiProvider === 'gemini') {
@@ -60,13 +157,14 @@ export async function callLlm(
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!res.ok) return null;
+      if (!checkHttpResponseOk(res, `Gemini (${config.geminiModel})`)) return null;
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
-      return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+      return cleanLlmText(data.candidates?.[0]?.content?.parts?.[0]?.text);
     }
   } catch {
+    metrics.llmErrors += 1;
     return null;
   }
   return null;
@@ -100,14 +198,30 @@ const commentaryCache = new Map<string, string>();
 const MAX_CACHE_SIZE = 500;
 
 export async function generateBallCommentary(ball: BallEvent): Promise<string> {
-  const cacheKey = `${ball.batsman}|${ball.bowler}|${ball.runs}|${ball.batRuns}|${ball.extraType ?? ''}|${ball.isWicket}|${ball.wicketKind ?? ''}|${ball.over}.${ball.ballInOver}`;
+  const cacheKey = `${ball.batsman}|${ball.bowler}|${ball.runs}|${ball.batRuns}|${ball.extraType ?? ''}|${ball.isWicket}|${ball.wicketKind ?? ''}`;
   const cached = commentaryCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    metrics.commentaryCacheHits += 1;
+    return cached;
+  }
 
   const fallback = templateCommentary(ball);
+  const now = Date.now();
+  const bypassPacing = llmOverride !== null;
+  if (
+    activeCommentaryCalls >= MAX_CONCURRENT_COMMENTARY ||
+    (!bypassPacing &&
+      (now - lastCommentaryLlmAtMs < COMMENTARY_PACING_MS ||
+        (remainingDailyRequests !== null && remainingDailyRequests <= MIN_REMAINING_FOR_BACKGROUND)))
+  ) {
+    metrics.commentaryPacedSkips += 1;
+    return fallback;
+  }
+  if (!bypassPacing && config.aiProvider !== 'none' && now >= rateLimitedUntilMs) {
+    lastCommentaryLlmAtMs = now;
+  }
+
   const ballDataOnly = {
-    over: ball.over,
-    ballInOver: ball.ballInOver,
     batsman: ball.batsman,
     bowler: ball.bowler,
     battingTeam: ball.battingTeam,
@@ -119,16 +233,24 @@ export async function generateBallCommentary(ball: BallEvent): Promise<string> {
     wicketKind: ball.wicketKind,
   };
 
-  const aiLine = await callLlm(
-    'You are a live cricket commentator. Write exactly ONE concise, exciting commentary line (max 120 characters) using ONLY the provided ball JSON. Never invent match totals, series history, or facts not in the JSON.',
-    JSON.stringify(ballDataOnly),
-    3500,
-  );
+  activeCommentaryCalls += 1;
+  let aiLine: string | null = null;
+  try {
+    aiLine = await callLlm(
+      'You are a live cricket commentator. Write exactly ONE crisp, exciting commentary sentence (max 120 characters) using ONLY the provided ball JSON. Do not include over numbers, match totals, or any invented stats.',
+      JSON.stringify(ballDataOnly),
+      3500,
+    );
+  } finally {
+    activeCommentaryCalls -= 1;
+  }
 
-  const line = aiLine
-    ? aiLine.replace(/\s+/g, ' ').replace(/^["']|["']$/g, '').slice(0, 160)
-    : fallback;
+  if (!aiLine) {
+    // Never cache fallback text so subsequent balls still get AI commentary once rate limit/network recovers
+    return fallback;
+  }
 
+  const line = aiLine.replace(/\s+/g, ' ').replace(/^["']|["']$/g, '').slice(0, 160);
   if (commentaryCache.size >= MAX_CACHE_SIZE) {
     const firstKey = commentaryCache.keys().next().value;
     if (firstKey !== undefined) commentaryCache.delete(firstKey);

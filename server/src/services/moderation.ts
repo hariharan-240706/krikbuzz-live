@@ -1,4 +1,3 @@
-import { config } from '../config.ts';
 import { callLlm } from './ai.ts';
 
 const BANNED_WORDS = [
@@ -82,22 +81,20 @@ export async function moderateChatText(text: string): Promise<{
     };
   }
 
-  if (config.aiProvider !== 'none') {
-    const verdict = await callLlm(
-      'You are a strict chat moderator for a sports fan chat. Reply with a single word: SAFE or UNSAFE. Mark UNSAFE if the message contains profanity, slurs, harassment, threats, hate speech, or spam links.',
-      text,
-      2500,
-    );
-    if (verdict && /\bUNSAFE\b/i.test(verdict)) {
-      return {
-        allowed: false,
-        reason: 'Message blocked by AI moderation',
-        method: 'ai',
-      };
-    }
-    if (verdict && /\bSAFE\b/i.test(verdict)) {
-      return { allowed: true, method: 'ai' };
-    }
+  const verdict = await callLlm(
+    'You are a strict chat moderator for a sports fan chat. Reply with a single word: SAFE or UNSAFE. Mark UNSAFE if the message contains profanity, slurs, harassment, threats, hate speech, personal attacks, or spam links.',
+    text,
+    2500,
+  );
+  if (verdict && /\bUNSAFE\b/i.test(verdict)) {
+    return {
+      allowed: false,
+      reason: 'Message blocked by AI moderation',
+      method: 'ai',
+    };
+  }
+  if (verdict && /\bSAFE\b/i.test(verdict)) {
+    return { allowed: true, method: 'ai' };
   }
 
   return { allowed: true, method: 'wordlist' };

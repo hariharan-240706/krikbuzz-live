@@ -93,7 +93,11 @@ export async function selectMatchQuery(question: string): Promise<SupportedQuery
         return parsed.query as SupportedQuery;
       }
     } catch {
-      // fall through to deterministic classifier
+      const keyMatch = raw.match(/query["']?\s*:\s*["']?([A-Z_]+)/i)?.[1]?.toUpperCase();
+      const token = keyMatch ?? raw.trim().toUpperCase().replace(/[^A-Z_]/g, '');
+      if ((SUPPORTED_QUERIES as readonly string[]).includes(token)) {
+        return token as SupportedQuery;
+      }
     }
   }
   return classifyQuestionFallback(question);
