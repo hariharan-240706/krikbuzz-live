@@ -1,0 +1,9 @@
+.git
+.gitignore
+**/.env
+**/.env.*
+!**/.env.example
+**/*.ev
+**/node_modules
+**/dist
+**/*.tsbuildinfo

@@ -17,7 +17,7 @@ function resolveAiProvider(): AiProvider {
 }
 
 export const config = {
-  port: Number(process.env.PORT ?? 3000),
+  port: Number(process.env.PORT || 3000),
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: required('JWT_SECRET'),
   adminEmail: required('ADMIN_EMAIL').toLowerCase(),

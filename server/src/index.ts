@@ -14,8 +14,8 @@ if (!config.disableAutoSim) {
   simulator.start('demo', config.simIntervalMs);
 }
 
-server.listen(config.port, () => {
-  console.log(`Krikbuzz Live listening on http://localhost:${config.port}`);
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`Krikbuzz Live listening on http://0.0.0.0:${config.port}`);
 });
 
 async function shutdown() {
