@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type {
   BallEvent,
   Bucket,
@@ -27,12 +27,63 @@ import { PredictionsPanel } from './components/PredictionsPanel.tsx';
 import { Scoreboard } from './components/Scoreboard.tsx';
 
 type TabId = 'feed' | 'predict' | 'leaderboard' | 'chat' | 'ask';
-const TABS: Array<{ id: TabId; label: string }> = [
-  { id: 'feed', label: 'Ball Feed' },
-  { id: 'predict', label: 'Predict' },
-  { id: 'leaderboard', label: 'Ranks' },
-  { id: 'chat', label: 'Chat' },
-  { id: 'ask', label: 'Ask AI' },
+
+interface TabDef {
+  id: TabId;
+  label: string;
+  icon: ReactNode;
+}
+
+const TABS: TabDef[] = [
+  {
+    id: 'feed',
+    label: 'Ball Feed',
+    icon: (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M8.5 7.5c2 3 2 6 0 9M15.5 7.5c-2 3-2 6 0 9" />
+      </svg>
+    ),
+  },
+  {
+    id: 'predict',
+    label: 'Predict',
+    icon: (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="4" />
+        <circle cx="12" cy="12" r="1" fill="currentColor" />
+      </svg>
+    ),
+  },
+  {
+    id: 'leaderboard',
+    label: 'Ranks',
+    icon: (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z" />
+        <path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3" />
+      </svg>
+    ),
+  },
+  {
+    id: 'chat',
+    label: 'Chat',
+    icon: (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
+      </svg>
+    ),
+  },
+  {
+    id: 'ask',
+    label: 'Ask AI',
+    icon: (
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />
+      </svg>
+    ),
+  },
 ];
 
 export function App() {
@@ -83,6 +134,14 @@ export function App() {
     );
   }, [activeMatchId, balls, ballsLoading, activeMatch]);
 
+  const currentCycle = scorecard?.cycle ?? activeMatch?.cycle ?? 1;
+  const currentInnings = scorecard?.currentInnings ?? activeMatch?.currentInnings ?? 1;
+
+  const cycleBalls = useMemo(
+    () => balls.filter((b) => b.cycle === currentCycle),
+    [balls, currentCycle],
+  );
+
   const loadInitialMatchData = useCallback(async (matchId: string) => {
     setBallsLoading(true);
     setBallsError(null);
@@ -107,9 +166,9 @@ export function App() {
 
     if (ballsRes.status === 'fulfilled') {
       const list = ballsRes.value.balls;
-      setBalls(list);
       const maxSeq = list.reduce((m, b) => Math.max(m, b.seq), 0);
       lastSeqRef.current = maxSeq;
+      setBalls(list.length > 300 ? list.slice(list.length - 300) : list);
     } else {
       setBallsError(
         ballsRes.reason instanceof ApiError
@@ -142,27 +201,30 @@ export function App() {
     setChatLoading(false);
   }, []);
 
-  const refreshMyPredictions = useCallback(async (matchId: string, token: string | null) => {
-    if (!token) {
-      setMyPredictions([]);
-      setPredsError(null);
-      return;
-    }
-    setPredsLoading(true);
-    setPredsError(null);
-    try {
-      const res = await api.getMyPredictions(matchId, token);
-      setMyPredictions(res.predictions);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleSessionChange(null);
-      } else {
-        setPredsError(err instanceof ApiError ? err.message : 'Failed to load predictions');
+  const refreshMyPredictions = useCallback(
+    async (matchId: string, token: string | null) => {
+      if (!token) {
+        setMyPredictions([]);
+        setPredsError(null);
+        return;
       }
-    } finally {
-      setPredsLoading(false);
-    }
-  }, [handleSessionChange]);
+      setPredsLoading(true);
+      setPredsError(null);
+      try {
+        const res = await api.getMyPredictions(matchId, token);
+        setMyPredictions(res.predictions);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionChange(null);
+        } else {
+          setPredsError(err instanceof ApiError ? err.message : 'Failed to load predictions');
+        }
+      } finally {
+        setPredsLoading(false);
+      }
+    },
+    [handleSessionChange],
+  );
 
   useEffect(() => {
     void loadInitialMatchData(activeMatchId);
@@ -170,7 +232,7 @@ export function App() {
 
   useEffect(() => {
     void refreshMyPredictions(activeMatchId, session?.token ?? null);
-  }, [activeMatchId, session?.token, refreshMyPredictions]);
+  }, [activeMatchId, session?.token, currentCycle, refreshMyPredictions]);
 
   useEffect(() => {
     const disconnect = createMatchSocket(
@@ -185,7 +247,6 @@ export function App() {
           setBalls((prev) => {
             if (prev.some((b) => b.seq === msg.seq)) return prev;
             const next = [...prev, msg];
-            // Keep memory bounded while retaining latest cycles
             return next.length > 300 ? next.slice(next.length - 300) : next;
           });
           setBallsLoading(false);
@@ -240,16 +301,18 @@ export function App() {
 
   const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const idx = TABS.findIndex((t) => t.id === activeTab);
-    if (e.key === 'ArrowRight') {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = TABS.length - 1;
+    if (nextIdx !== null) {
       e.preventDefault();
-      setActiveTab(TABS[(idx + 1) % TABS.length].id);
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length].id);
+      const targetTab = TABS[nextIdx].id;
+      setActiveTab(targetTab);
+      document.getElementById(`tab-${targetTab}`)?.focus();
     }
   };
-
-  const currentCycle = scorecard?.cycle ?? activeMatch?.cycle ?? 1;
 
   return (
     <div className="app-shell">
@@ -257,72 +320,48 @@ export function App() {
         Skip to live match
       </a>
 
-      <AuthBar
-        session={session}
-        onSessionChange={handleSessionChange}
-        wsStatus={wsStatus}
-        matches={matches}
-        activeMatchId={activeMatchId}
-        onMatchChange={setActiveMatchId}
-        onSimAction={handleSimAction}
-        simBusy={simBusy}
-      />
-
-      <main id="main-content" className="container">
-        <Scoreboard
+      <div className="mobile-frame">
+        <AuthBar
+          session={session}
+          onSessionChange={handleSessionChange}
+          wsStatus={wsStatus}
+          matches={matches}
+          activeMatchId={activeMatchId}
+          onMatchChange={setActiveMatchId}
+          onSimAction={handleSimAction}
+          simBusy={simBusy}
           scorecard={scorecard}
-          loading={ballsLoading}
-          error={ballsError}
-          onRetry={() => void loadInitialMatchData(activeMatchId)}
         />
 
-        <nav
-          className="mobile-tabs"
-          role="tablist"
-          aria-label="Match sections"
-          onKeyDown={handleTabKeyDown}
-        >
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              id={`tab-${t.id}`}
-              aria-selected={activeTab === t.id}
-              aria-controls={`panel-${t.id}`}
-              className={`tab-btn ${activeTab === t.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </nav>
+        <main id="main-content" className="container">
+          <Scoreboard
+            scorecard={scorecard}
+            cycleBalls={cycleBalls}
+            loading={ballsLoading}
+            error={ballsError}
+            onRetry={() => void loadInitialMatchData(activeMatchId)}
+          />
 
-        <div className="dashboard-grid">
           <div
-            id="panel-feed"
+            id={`panel-${activeTab}`}
             role="tabpanel"
-            aria-labelledby="tab-feed"
-            className={`grid-col ${activeTab === 'feed' ? 'tab-visible' : 'tab-hidden-mobile'}`}
+            aria-labelledby={`tab-${activeTab}`}
+            className="tab-panel"
           >
-            <BallFeed
-              balls={balls}
-              currentCycle={currentCycle}
-              loading={ballsLoading}
-              error={ballsError}
-              onRetry={() => void loadInitialMatchData(activeMatchId)}
-            />
-          </div>
+            {activeTab === 'feed' && (
+              <BallFeed
+                balls={balls}
+                currentCycle={currentCycle}
+                currentInnings={currentInnings}
+                loading={ballsLoading}
+                error={ballsError}
+                onRetry={() => void loadInitialMatchData(activeMatchId)}
+              />
+            )}
 
-          <div className="grid-col side-stack">
-            <div
-              id="panel-predict"
-              role="tabpanel"
-              aria-labelledby="tab-predict"
-              className={activeTab === 'predict' ? 'tab-visible' : 'tab-hidden-mobile'}
-            >
+            {activeTab === 'predict' && (
               <PredictionsPanel
-                nextTarget={scorecard?.nextPredictTarget ?? { innings: 1, over: 1 }}
+                nextTarget={scorecard ? scorecard.nextPredictTarget : { innings: 1, over: 1 }}
                 currentCycle={currentCycle}
                 isSignedIn={Boolean(session)}
                 myPredictions={myPredictions}
@@ -330,14 +369,9 @@ export function App() {
                 error={predsError}
                 onSubmit={handlePredictSubmit}
               />
-            </div>
+            )}
 
-            <div
-              id="panel-leaderboard"
-              role="tabpanel"
-              aria-labelledby="tab-leaderboard"
-              className={activeTab === 'leaderboard' ? 'tab-visible' : 'tab-hidden-mobile'}
-            >
+            {activeTab === 'leaderboard' && (
               <Leaderboard
                 entries={leaderboard}
                 currentUserId={session?.user.id ?? null}
@@ -345,16 +379,9 @@ export function App() {
                 error={lbError}
                 onRetry={() => void loadInitialMatchData(activeMatchId)}
               />
-            </div>
-          </div>
+            )}
 
-          <div className="grid-col side-stack">
-            <div
-              id="panel-chat"
-              role="tabpanel"
-              aria-labelledby="tab-chat"
-              className={activeTab === 'chat' ? 'tab-visible' : 'tab-hidden-mobile'}
-            >
+            {activeTab === 'chat' && (
               <ChatPanel
                 messages={chatMessages}
                 isSignedIn={Boolean(session)}
@@ -363,19 +390,39 @@ export function App() {
                 onRetry={() => void loadInitialMatchData(activeMatchId)}
                 onSend={handleChatSend}
               />
-            </div>
+            )}
 
-            <div
-              id="panel-ask"
-              role="tabpanel"
-              aria-labelledby="tab-ask"
-              className={activeTab === 'ask' ? 'tab-visible' : 'tab-hidden-mobile'}
-            >
+            {activeTab === 'ask' && (
               <AskMatch onAsk={(q) => api.askMatch(activeMatchId, q)} />
-            </div>
+            )}
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
+
+      <nav
+        className="bottom-tab-bar"
+        role="tablist"
+        aria-label="Match navigation"
+        onKeyDown={handleTabKeyDown}
+      >
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            id={`tab-${t.id}`}
+            tabIndex={activeTab === t.id ? 0 : -1}
+            aria-selected={activeTab === t.id}
+            aria-controls={`panel-${t.id}`}
+            aria-label={t.label}
+            className={`bottom-tab-btn ${activeTab === t.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.icon}
+            <span className="bottom-tab-label">{t.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

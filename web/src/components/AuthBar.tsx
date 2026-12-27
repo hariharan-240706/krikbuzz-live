@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import type { MatchSummary } from '../../../shared/types.ts';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { MatchSummary, Scorecard } from '../../../shared/types.ts';
 import { api, ApiError, type AuthSession, type WsStatus } from '../api/client.ts';
 
 interface AuthBarProps {
@@ -11,6 +11,7 @@ interface AuthBarProps {
   onMatchChange: (id: string) => void;
   onSimAction: (action: 'step' | 'start' | 'stop') => Promise<void>;
   simBusy: boolean;
+  scorecard: Scorecard | null;
 }
 
 export function AuthBar({
@@ -22,17 +23,53 @@ export function AuthBar({
   onMatchChange,
   onSimAction,
   simBusy,
+  scorecard,
 }: AuthBarProps) {
   const [modalMode, setModalMode] = useState<'login' | 'signup' | null>(null);
+  const [showScorecardDrawer, setShowScorecardDrawer] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
 
-  const openModal = (mode: 'login' | 'signup') => {
+  const openModal = (mode: 'login' | 'signup', trigger?: HTMLButtonElement | null) => {
+    if (trigger) openerRef.current = trigger;
     setError(null);
     setModalMode(mode);
+  };
+
+  const closeModal = () => {
+    setModalMode(null);
+    window.requestAnimationFrame(() => openerRef.current?.focus());
+  };
+
+  useEffect(() => {
+    if (!modalMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeModal();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [modalMode]);
+
+  const handleModalKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || !modalCardRef.current) return;
+    const focusables = modalCardRef.current.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -47,6 +84,7 @@ export function AuthBar({
       onSessionChange(next);
       setModalMode(null);
       setPassword('');
+      window.requestAnimationFrame(() => openerRef.current?.focus());
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Authentication failed');
     } finally {
@@ -55,63 +93,102 @@ export function AuthBar({
   };
 
   const statusLabel =
-    wsStatus === 'connected' ? 'LIVE' : wsStatus === 'connecting' ? 'CONNECTING' : 'RECONNECTING';
+    wsStatus === 'connected' ? 'LIVE' : wsStatus === 'connecting' ? 'SYNC' : 'RETRY';
+
+  const activeTitle =
+    matches.find((m) => m.id === activeMatchId)?.title ?? 'Chennai Kings vs Mumbai Stars';
 
   return (
     <header className="topbar">
       <div className="topbar-inner">
-        <div className="brand-group">
-          <div className="brand-mark" aria-hidden="true">KB</div>
-          <div>
-            <h1 className="brand-title">Krikbuzz Live</h1>
-            <div className="brand-sub">
-              <span
-                className={`ws-pill ws-${wsStatus}`}
-                role="status"
-                aria-live="polite"
-              >
-                <span className="ws-dot" aria-hidden="true" />
-                {statusLabel}
-              </span>
-              {matches.length > 0 && (
-                <label className="sr-only" htmlFor="match-select">
-                  Select match
-                </label>
-              )}
-              {matches.length > 1 ? (
-                <select
-                  id="match-select"
-                  className="match-select"
-                  value={activeMatchId}
-                  onChange={(e) => onMatchChange(e.target.value)}
+        <div className="header-top-line">
+          <div className="brand-left">
+            <span className="brand-kicker">Krikbuzz Live</span>
+            <span className={`ws-pill ws-${wsStatus}`} role="status" aria-live="polite">
+              <span className="ws-dot" aria-hidden="true" />
+              {statusLabel}
+            </span>
+          </div>
+
+          <div className="auth-actions">
+            <button
+              type="button"
+              className={`btn btn-xs scorecard-pill ${showScorecardDrawer ? 'active' : ''}`}
+              aria-expanded={showScorecardDrawer}
+              onClick={() => setShowScorecardDrawer((v) => !v)}
+            >
+              Scorecard
+            </button>
+
+            {session ? (
+              <div className="user-pill">
+                <span className="user-name">{session.user.name}</span>
+                <span className={`role-tag role-${session.user.role}`}>{session.user.role}</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => onSessionChange(null)}
                 >
-                  {matches.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.title}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="match-label">{matches[0]?.title ?? 'Chennai Kings vs Mumbai Stars'}</span>
-              )}
-            </div>
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <div className="guest-btns">
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={(e) => openModal('login', e.currentTarget)}
+                >
+                  Log in
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-gold"
+                  onClick={(e) => openModal('signup', e.currentTarget)}
+                >
+                  Sign up
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="auth-actions">
+        <div className="header-match-line">
+          {matches.length > 1 ? (
+            <>
+              <label className="sr-only" htmlFor="match-select">
+                Select match
+              </label>
+              <select
+                id="match-select"
+                className="match-select"
+                value={activeMatchId}
+                onChange={(e) => onMatchChange(e.target.value)}
+              >
+                {matches.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.title}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <h1 className="match-title">{activeTitle}</h1>
+          )}
+
           {session?.user.role === 'admin' && (
             <div className="admin-controls" role="group" aria-label="Simulator controls">
               <button
                 type="button"
-                className="btn btn-sm btn-secondary"
+                className="btn btn-xs btn-ghost"
                 disabled={simBusy}
                 onClick={() => void onSimAction('start')}
               >
-                Start Sim
+                Start
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-secondary"
+                className="btn btn-xs btn-ghost"
                 disabled={simBusy}
                 onClick={() => void onSimAction('stop')}
               >
@@ -119,7 +196,7 @@ export function AuthBar({
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="btn btn-xs btn-gold"
                 disabled={simBusy}
                 onClick={() => void onSimAction('step')}
               >
@@ -127,30 +204,26 @@ export function AuthBar({
               </button>
             </div>
           )}
-
-          {session ? (
-            <div className="user-pill">
-              <span className="user-name">{session.user.name}</span>
-              <span className={`role-tag role-${session.user.role}`}>{session.user.role}</span>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => onSessionChange(null)}
-              >
-                Sign out
-              </button>
-            </div>
-          ) : (
-            <div className="guest-btns">
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => openModal('login')}>
-                Log in
-              </button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => openModal('signup')}>
-                Sign up
-              </button>
-            </div>
-          )}
         </div>
+
+        {showScorecardDrawer && (
+          <div className="mini-scorecard-drawer" role="region" aria-label="Full match scorecard summary">
+            {scorecard && scorecard.innings.length > 0 ? (
+              scorecard.innings.map((inn) => (
+                <div key={inn.innings} className="mini-inn-row">
+                  <span className="mini-inn-team">
+                    Inn {inn.innings} · {inn.battingTeam}
+                  </span>
+                  <span className="mini-inn-score num">
+                    {inn.runs}/{inn.wickets} ({inn.overs} ov · RR {inn.runRate.toFixed(2)})
+                  </span>
+                </div>
+              ))
+            ) : (
+              <p className="muted">No scorecard data yet.</p>
+            )}
+          </div>
+        )}
       </div>
 
       {modalMode && (
@@ -159,11 +232,12 @@ export function AuthBar({
           role="dialog"
           aria-modal="true"
           aria-labelledby="auth-dialog-title"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setModalMode(null);
+          onKeyDown={handleModalKeyDown}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeModal();
           }}
         >
-          <div className="modal-card">
+          <div className="modal-card" ref={modalCardRef}>
             <div className="modal-head">
               <h2 id="auth-dialog-title">
                 {modalMode === 'signup' ? 'Create Fan Account' : 'Log in to Krikbuzz Live'}
@@ -172,7 +246,7 @@ export function AuthBar({
                 type="button"
                 className="btn btn-icon"
                 aria-label="Close dialog"
-                onClick={() => setModalMode(null)}
+                onClick={closeModal}
               >
                 ✕
               </button>
@@ -225,7 +299,7 @@ export function AuthBar({
                 </p>
               )}
 
-              <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
+              <button type="submit" className="btn btn-gold btn-block" disabled={submitting}>
                 {submitting
                   ? 'Please wait…'
                   : modalMode === 'signup'
