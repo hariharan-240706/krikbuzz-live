@@ -130,7 +130,7 @@ test('callLlm handles Groq 429 rate limits with cooldown and fallback without ca
 test('AI commentary, AI moderation, and Ask query selector honor LLM responses and recover from malformed outputs', async () => {
   setLlmOverrideForTest(async (system, user) => {
     if (system.includes('chat moderator')) {
-      return user.includes('pathetic loser') ? 'UNSAFE' : 'SAFE';
+      return user.includes('family suffers') ? 'UNSAFE' : 'SAFE';
     }
     if (system.includes('intent router')) {
       if (user.includes('hammered')) return '```json\n{"query":"TOP_BATSMAN"}\n```';
@@ -139,7 +139,7 @@ test('AI commentary, AI moderation, and Ask query selector honor LLM responses a
     return 'Gaikwad threads it cleanly past cover for four!';
   });
 
-  const modBlocked = await moderateChatText('Go away you pathetic loser');
+  const modBlocked = await moderateChatText('I hope your family suffers tonight');
   assert.deepEqual(modBlocked, {
     allowed: false,
     reason: 'Message blocked by AI moderation',

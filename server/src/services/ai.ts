@@ -74,7 +74,13 @@ export function parseRetryAfterMs(headers: Headers): number {
   return 15_000;
 }
 
-function checkHttpResponseOk(res: Response, label: string): boolean {
+export interface LlmCallResult {
+  text: string | null;
+  status: 'ok' | 'skipped' | 'error';
+  reason: string;
+}
+
+function checkHttpResponseOk(res: Response, label: string): { ok: true } | { ok: false; reason: string } {
   const remHeader = res.headers.get('x-ratelimit-remaining-requests');
   if (remHeader !== null && Number.isFinite(Number(remHeader))) {
     remainingDailyRequests = Number(remHeader);
@@ -82,14 +88,14 @@ function checkHttpResponseOk(res: Response, label: string): boolean {
   if (res.status === 429) {
     metrics.llmRateLimits += 1;
     rateLimitedUntilMs = Date.now() + parseRetryAfterMs(res.headers);
-    return false;
+    return { ok: false, reason: 'llm_rate_limited' };
   }
   if (!res.ok) {
     metrics.llmErrors += 1;
     console.warn(`${label} API returned HTTP ${res.status}`);
-    return false;
+    return { ok: false, reason: `llm_http_${res.status}` };
   }
-  return true;
+  return { ok: true };
 }
 
 function cleanLlmText(raw: string | undefined): string | null {
@@ -98,26 +104,38 @@ function cleanLlmText(raw: string | undefined): string | null {
   return text || null;
 }
 
-export async function callLlm(
+export async function callLlmDetailed(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs = 4500,
-): Promise<string | null> {
+): Promise<LlmCallResult> {
   if (llmOverride) {
     metrics.llmCalls += 1;
-    const out = await llmOverride(systemPrompt, userPrompt);
-    if (out) metrics.llmSuccesses += 1;
-    return out;
+    try {
+      const out = await llmOverride(systemPrompt, userPrompt);
+      if (out) {
+        metrics.llmSuccesses += 1;
+        return { text: out, status: 'ok', reason: 'llm_ok' };
+      }
+      return { text: null, status: 'error', reason: 'llm_empty' };
+    } catch {
+      metrics.llmErrors += 1;
+      return { text: null, status: 'error', reason: 'llm_error' };
+    }
   }
-  if (config.aiProvider === 'none') return null;
+  if (config.aiProvider === 'none') {
+    return { text: null, status: 'skipped', reason: 'ai_provider_none' };
+  }
   if (Date.now() < rateLimitedUntilMs) {
-    return null;
+    return { text: null, status: 'skipped', reason: 'rate_limit_cooldown' };
   }
 
   metrics.llmCalls += 1;
   try {
     if (config.aiProvider === 'groq') {
-      if (!config.groqApiKey) return null;
+      if (!config.groqApiKey) {
+        return { text: null, status: 'skipped', reason: 'missing_groq_key' };
+      }
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -135,15 +153,21 @@ export async function callLlm(
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!checkHttpResponseOk(res, `Groq (${config.groqModel})`)) return null;
+      const check = checkHttpResponseOk(res, `Groq (${config.groqModel})`);
+      if (!check.ok) return { text: null, status: 'error', reason: check.reason };
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      return cleanLlmText(data.choices?.[0]?.message?.content);
+      const text = cleanLlmText(data.choices?.[0]?.message?.content);
+      return text
+        ? { text, status: 'ok', reason: 'llm_ok' }
+        : { text: null, status: 'error', reason: 'llm_empty' };
     }
 
     if (config.aiProvider === 'gemini') {
-      if (!config.geminiApiKey) return null;
+      if (!config.geminiApiKey) {
+        return { text: null, status: 'skipped', reason: 'missing_gemini_key' };
+      }
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         config.geminiModel,
       )}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
@@ -157,17 +181,30 @@ export async function callLlm(
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!checkHttpResponseOk(res, `Gemini (${config.geminiModel})`)) return null;
+      const check = checkHttpResponseOk(res, `Gemini (${config.geminiModel})`);
+      if (!check.ok) return { text: null, status: 'error', reason: check.reason };
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
-      return cleanLlmText(data.candidates?.[0]?.content?.parts?.[0]?.text);
+      const text = cleanLlmText(data.candidates?.[0]?.content?.parts?.[0]?.text);
+      return text
+        ? { text, status: 'ok', reason: 'llm_ok' }
+        : { text: null, status: 'error', reason: 'llm_empty' };
     }
   } catch {
     metrics.llmErrors += 1;
-    return null;
+    return { text: null, status: 'error', reason: 'llm_network_or_timeout' };
   }
-  return null;
+  return { text: null, status: 'skipped', reason: 'unknown_provider' };
+}
+
+export async function callLlm(
+  systemPrompt: string,
+  userPrompt: string,
+  timeoutMs = 4500,
+): Promise<string | null> {
+  const res = await callLlmDetailed(systemPrompt, userPrompt, timeoutMs);
+  return res.text;
 }
 
 export function templateCommentary(ball: BallEvent): string {

@@ -16,7 +16,7 @@ import {
   resolveMatchQuery,
 } from '../src/services/askEngine.ts';
 import { setLlmOverrideForTest } from '../src/services/ai.ts';
-import { containsAbusiveLanguage } from '../src/services/moderation.ts';
+import { containsAbusiveLanguage, moderateChatText } from '../src/services/moderation.ts';
 import { mergeReplayAndLive } from '../src/services/replay.ts';
 
 function makeBall(overrides: Partial<BallEvent>): BallEvent {
@@ -127,12 +127,36 @@ test('WS replay merges missed balls in order before live events with zero duplic
   assert.equal(messages.some((m) => m.type === 'commentary' && m.seq === 4), true);
 });
 
-test('moderation word-list blocks abuse and obfuscation while allowing fan banter', () => {
+test('moderation word-list blocks abuse and obfuscation while allowing fan banter', async () => {
+  assert.equal(containsAbusiveLanguage('Great match!'), false);
   assert.equal(containsAbusiveLanguage('What a massive six!'), false);
   assert.equal(containsAbusiveLanguage('Go Chennai Kings!!'), false);
+  assert.equal(containsAbusiveLanguage('Keep the chase alive, killer yorker!'), false);
   assert.equal(containsAbusiveLanguage('You are an idiot'), true);
   assert.equal(containsAbusiveLanguage('what the f*ck was that'), true);
   assert.equal(containsAbusiveLanguage('sh1t umpiring'), true);
+  assert.equal(
+    containsAbusiveLanguage('You are a pathetic loser, nobody wants you alive here.'),
+    true,
+  );
+  assert.equal(containsAbusiveLanguage('You are worthless'), true);
+  assert.equal(containsAbusiveLanguage('Go die loser'), true);
+  assert.equal(containsAbusiveLanguage('Kill yourself'), true);
+
+  // Even if LLM fails/returns null (error or disabled), fail-closed fallback blocks harassment
+  setLlmOverrideForTest(async () => null);
+  try {
+    const blocked = await moderateChatText(
+      'You are a pathetic loser, nobody wants you alive here.',
+    );
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.method, 'wordlist');
+
+    const allowed = await moderateChatText('Great match!');
+    assert.equal(allowed.allowed, true);
+  } finally {
+    setLlmOverrideForTest(null);
+  }
 });
 
 test('askEngine calculates numbers from ball data and refuses unsupported queries', () => {

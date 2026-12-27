@@ -193,11 +193,19 @@ test('predictions, locking, scoring, leaderboard, WS replay/dedupe, chat limits,
   );
   assert.equal(badChat.status, 422);
 
+  const harassChat = await jsonReq(
+    `/matches/${MATCH_ID}/chat`,
+    'POST',
+    { text: 'You are a pathetic loser, nobody wants you alive here.' },
+    fan2Token,
+  );
+  assert.equal(harassChat.status, 422);
+
   for (let i = 1; i <= 5; i += 1) {
     const okChat = await jsonReq(
       `/matches/${MATCH_ID}/chat`,
       'POST',
-      { text: `Great shot #${i}` },
+      { text: i === 1 ? 'Great match!' : `Great shot #${i}` },
       fan1Token,
     );
     assert.equal(okChat.status, 201);
