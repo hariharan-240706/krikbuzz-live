@@ -132,7 +132,7 @@ export const api = {
     );
   },
   askMatch(matchId: string, question: string) {
-    return request<{ answer: string; supported?: boolean; query?: string }>(
+    return request<{ answer: string }>(
       `/api/matches/${encodeURIComponent(matchId)}/ask`,
       { method: 'POST', body: JSON.stringify({ question }) },
     );

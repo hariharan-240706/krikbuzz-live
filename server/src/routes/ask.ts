@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { DEFAULT_OVERS_PER_INNINGS } from '../../../shared/scorecard.ts';
 import { getLatestCycleBalls, getMatch } from '../db/matchesRepo.ts';
-import { executeMatchQuery, selectMatchQuery } from '../services/askEngine.ts';
+import { executeMatchQuery, resolveMatchQuery } from '../services/askEngine.ts';
 
 export const askRouter = Router();
 
@@ -19,8 +19,8 @@ askRouter.post('/:id/ask', async (req, res) => {
     return;
   }
 
-  const query = await selectMatchQuery(question);
+  const { query, player } = await resolveMatchQuery(question, match);
   const balls = await getLatestCycleBalls(match.id);
-  const result = executeMatchQuery(query, balls, match, DEFAULT_OVERS_PER_INNINGS);
-  res.json(result);
+  const result = executeMatchQuery(query, balls, match, DEFAULT_OVERS_PER_INNINGS, player);
+  res.json({ answer: result.answer });
 });

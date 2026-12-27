@@ -9,7 +9,13 @@ import {
   scorePrediction,
   validatePredictionTarget,
 } from '../../shared/scorecard.ts';
-import { classifyQuestionFallback, executeMatchQuery } from '../src/services/askEngine.ts';
+import {
+  classifyQuestionFallback,
+  executeMatchQuery,
+  extractPlayerQuery,
+  resolveMatchQuery,
+} from '../src/services/askEngine.ts';
+import { setLlmOverrideForTest } from '../src/services/ai.ts';
 import { containsAbusiveLanguage } from '../src/services/moderation.ts';
 import { mergeReplayAndLive } from '../src/services/replay.ts';
 
@@ -166,4 +172,72 @@ test('askEngine calculates numbers from ball data and refuses unsupported querie
 
   const refused = executeMatchQuery('UNSUPPORTED', balls, match);
   assert.equal(refused.supported, false);
+});
+
+test('askEngine handles player-specific run/wicket questions without returning team totals', async () => {
+  const match: MatchSummary = {
+    id: 'demo',
+    title: 'Chennai Kings vs Mumbai Stars',
+    status: 'live',
+    teamA: 'Chennai Kings',
+    teamB: 'Mumbai Stars',
+    cycle: 1,
+    currentInnings: 1,
+  };
+  const balls = [
+    makeBall({ seq: 1, batsman: 'R. Gaikwad', bowler: 'J. Bumrah', runs: 4, batRuns: 4 }),
+    makeBall({ seq: 2, batsman: 'R. Gaikwad', bowler: 'J. Bumrah', runs: 6, batRuns: 6, ballInOver: 2 }),
+    makeBall({
+      seq: 3,
+      batsman: 'D. Conway',
+      bowler: 'J. Bumrah',
+      runs: 0,
+      batRuns: 0,
+      isWicket: true,
+      wicketKind: 'caught',
+      ballInOver: 3,
+    }),
+  ];
+
+  // Player-specific queries must classify as PLAYER_STATS (not SCORE_SUMMARY)
+  assert.equal(classifyQuestionFallback('How many runs did Dhoni score?', match), 'PLAYER_STATS');
+  assert.equal(extractPlayerQuery('How many runs did Dhoni score?', match), 'Dhoni');
+  assert.equal(classifyQuestionFallback('How many runs did Gaikwad score?', match), 'PLAYER_STATS');
+  assert.equal(classifyQuestionFallback("What is Dhoni's score?", match), 'PLAYER_STATS');
+  assert.equal(classifyQuestionFallback('How many wickets did Bumrah take?', match), 'PLAYER_STATS');
+
+  // Team name questions still map to SCORE_SUMMARY
+  assert.equal(classifyQuestionFallback('How many runs did Chennai Kings score?', match), 'SCORE_SUMMARY');
+  assert.equal(classifyQuestionFallback('Who is batting right now?', match), 'CURRENT_PLAYERS');
+
+  // Stored data for a player who batted returns ONLY that player's stats
+  const gaikwad = executeMatchQuery('PLAYER_STATS', balls, match, 5, 'Gaikwad');
+  assert.equal(gaikwad.supported, true);
+  assert.match(gaikwad.answer, /R\. Gaikwad/);
+  assert.match(gaikwad.answer, /10 runs off 2 balls/);
+
+  // Stored data for a bowler returns bowling stats
+  const bumrah = executeMatchQuery('PLAYER_STATS', balls, match, 5, 'Bumrah');
+  assert.equal(bumrah.supported, true);
+  assert.match(bumrah.answer, /J\. Bumrah/);
+  assert.match(bumrah.answer, /1 wicket for 10 runs in 0\.3 overs/);
+
+  // Player who has NOT played in cycle (e.g. Dhoni or Kohli) is refused, NEVER returns team total
+  const dhoni = executeMatchQuery('PLAYER_STATS', balls, match, 5, 'Dhoni');
+  assert.equal(dhoni.supported, false);
+  assert.doesNotMatch(dhoni.answer, /Chennai Kings/);
+  assert.match(dhoni.answer, /no recorded balls for "Dhoni"/i);
+
+  const kohli = executeMatchQuery('PLAYER_STATS', balls, match, 5, 'Kohli');
+  assert.equal(kohli.supported, false);
+  assert.match(kohli.answer, /no recorded balls for "Kohli"/i);
+
+  // Even if LLM misroutes a player-run question to SCORE_SUMMARY, resolveMatchQuery overrides to PLAYER_STATS
+  setLlmOverrideForTest(async () => '{"query":"SCORE_SUMMARY"}');
+  try {
+    const resolved = await resolveMatchQuery('How many runs did Dhoni score?', match);
+    assert.deepEqual(resolved, { query: 'PLAYER_STATS', player: 'Dhoni' });
+  } finally {
+    setLlmOverrideForTest(null);
+  }
 });

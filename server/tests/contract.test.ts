@@ -210,19 +210,27 @@ test('predictions, locking, scoring, leaderboard, WS replay/dedupe, chat limits,
   );
   assert.equal(rateLimited.status, 429);
 
-  // 7. Ask the match: factual query + refusal
+  // 7. Ask the match: factual query + player query + refusal, strict { answer } contract
   const askScore = await jsonReq(`/matches/${MATCH_ID}/ask`, 'POST', {
     question: 'What is the current score?',
   });
   assert.equal(askScore.status, 200);
-  assert.equal(typeof askScore.data.answer, 'string');
-  assert.equal(askScore.data.supported, true);
+  assert.deepEqual(Object.keys(askScore.data), ['answer']);
+  assert.match(askScore.data.answer, /Innings 1/);
+
+  const askPlayer = await jsonReq(`/matches/${MATCH_ID}/ask`, 'POST', {
+    question: 'How many runs did Dhoni score?',
+  });
+  assert.equal(askPlayer.status, 200);
+  assert.deepEqual(Object.keys(askPlayer.data), ['answer']);
+  assert.doesNotMatch(askPlayer.data.answer, /Innings 1 \(Chennai Kings\):/);
 
   const askRefuse = await jsonReq(`/matches/${MATCH_ID}/ask`, 'POST', {
     question: 'What is the weather in Tokyo tomorrow?',
   });
   assert.equal(askRefuse.status, 200);
-  assert.equal(askRefuse.data.supported, false);
+  assert.deepEqual(Object.keys(askRefuse.data), ['answer']);
+  assert.match(askRefuse.data.answer, /^I can only answer/);
 
   // 8. Simulator loops past innings 1 & innings 2 into cycle 2 with monotonic seq (never resets)
   let currentCycle = 1;

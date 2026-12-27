@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { ApiError } from '../api/client.ts';
 
 interface AskMatchProps {
-  onAsk: (question: string) => Promise<{ answer: string; supported?: boolean; query?: string }>;
+  onAsk: (question: string) => Promise<{ answer: string }>;
 }
 
 const SAMPLE_QUESTIONS = [
@@ -14,14 +14,23 @@ const SAMPLE_QUESTIONS = [
   'What happened in the last wicket?',
 ];
 
+function isRefusalAnswer(answer: string): boolean {
+  return (
+    answer.startsWith('I can only answer') ||
+    answer.startsWith('I have no recorded balls') ||
+    answer.startsWith('Multiple players match')
+  );
+}
+
 export function AskMatch({ onAsk }: AskMatchProps) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
+    id: number;
     question: string;
     answer: string;
-    supported?: boolean;
+    refused: boolean;
   } | null>(null);
 
   const runAsk = async (q: string) => {
@@ -32,7 +41,12 @@ export function AskMatch({ onAsk }: AskMatchProps) {
     setError(null);
     try {
       const res = await onAsk(trimmed);
-      setResult({ question: trimmed, answer: res.answer, supported: res.supported });
+      setResult({
+        id: Date.now(),
+        question: trimmed,
+        answer: res.answer,
+        refused: isRefusalAnswer(res.answer),
+      });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to query match');
     } finally {
@@ -49,7 +63,7 @@ export function AskMatch({ onAsk }: AskMatchProps) {
     <section className="card panel-card" aria-label="Ask the match">
       <div className="panel-head">
         <h2>Ask the Match</h2>
-        <span className="muted">Code-verified stats</span>
+        <span className="muted">AI intent · Code stats</span>
       </div>
 
       <div className="chip-row" aria-label="Suggested match questions">
@@ -90,9 +104,17 @@ export function AskMatch({ onAsk }: AskMatchProps) {
         </p>
       )}
 
-      {result ? (
+      {loading ? (
+        <div className="ask-thinking" aria-live="polite">
+          <span className="thinking-dot" />
+          <span className="thinking-dot" />
+          <span className="thinking-dot" />
+          <span className="muted">Calculating live match stats…</span>
+        </div>
+      ) : result ? (
         <div
-          className={`ask-answer ${result.supported === false ? 'ask-refused' : ''}`}
+          key={result.id}
+          className={`ask-answer ${result.refused ? 'ask-refused' : ''}`}
           role="status"
           aria-live="polite"
         >
